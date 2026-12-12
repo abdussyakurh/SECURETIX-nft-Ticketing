@@ -59,7 +59,17 @@ const state = {
 // ==============================================================================
 function shortAddr(addr) {
     if (!addr || addr.length < 12) return addr || "-";
-    return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+    return `${addr.slice(0, 6)}...${addr.slice(-5)}`;
+}
+
+function formatEth(val, maxDecimals = 6) {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num === 0) return "0";
+    return num.toLocaleString("en-US", {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: maxDecimals,
+        useGrouping: false,
+    });
 }
 
 function escapeHtml(str) {
@@ -455,7 +465,7 @@ async function renderSidebar() {
 
     document.getElementById("sb-conn-status").className = "sb-conn-ok";
     document.getElementById("sb-conn-status").textContent = "● Terhubung";
-    document.getElementById("sb-balance-eth").textContent = `${balEth.toFixed(2)} ETH`;
+    document.getElementById("sb-balance-eth").textContent = `${formatEth(balEth, 5)} ETH`;
     document.getElementById("sb-short-addr").textContent = shortAddr(state.activeWallet);
     document.getElementById("sb-rpc-label").textContent = "⚡ Node RPC: Terhubung";
     document.getElementById("sb-rpc-dot").classList.remove("offline");
@@ -563,7 +573,6 @@ function setupNavbarAndSidebarEvents() {
         await renderActivePage();
     });
 
-    // Connect MetaMask
     // Connect MetaMask dengan validasi Chain ID jaringan
     document.getElementById("btn-connect-metamask").addEventListener("click", async () => {
         const statEl = document.getElementById("mm-status-text");
@@ -650,8 +659,8 @@ function buildTicketStubHTML({
             </div>
             <div>
                 <div class="ticket-price-row">
-                    <span class="ticket-price">${Number(hargaUtama).toFixed(2)} ETH</span>
-                    <span class="ticket-resale-pill">Maks Resale: ${Number(batasResale).toFixed(2)} ETH</span>
+                    <span class="ticket-price">${formatEth(hargaUtama)} ETH</span>
+                    <span class="ticket-resale-pill">Maks Resale: ${formatEth(batasResale)} ETH</span>
                 </div>
                 <div class="ticket-bottom-row">
                     <div class="ticket-stock">${footerInfoHtml}</div>
@@ -697,8 +706,8 @@ function openDetailModal(payload) {
                 </div>
                 <div class="stx-card" style="margin-bottom:0;">
                     <div class="stx-card-title">Ketentuan Harga & Pemilik Awal</div>
-                    <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Harga Utama:</strong> <span style="color:#38BDF8; font-weight:700;">${ev.harga_utama.toFixed(4)} ETH</span></p>
-                    <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Batas Maksimal Resale:</strong> ${ev.batas_resale.toFixed(4)} ETH</p>
+                    <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Harga Utama:</strong> <span style="color:#38BDF8; font-weight:700;">${formatEth(ev.harga_utama)} ETH</span></p>
+                    <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Batas Maksimal Resale:</strong> ${formatEth(ev.batas_resale)} ETH</p>
                     <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Kuota Tersedia:</strong> ${ev.available_primary} dari ${ev.total_minted} Tiket</p>
                     <p style="font-size:0.82rem; color:#94A3B8; margin-bottom:0; word-break:break-all;"><strong>Promotor Penerbit:</strong> <code>${state.contractOwner}</code></p>
                 </div>
@@ -731,7 +740,7 @@ function openDetailModal(payload) {
         const ownerTag = t.current_owner === state.activeWallet
             ? "Anda (Wallet Aktif)"
             : (t.current_owner === state.contractOwner ? "Promotor Utama" : "Pemegang Sah");
-        const resaleTxt = t.is_for_sale ? `${t.harga_resale.toFixed(4)} ETH (Sedang Dijual)` : "Tidak Sedang Dijual";
+        const resaleTxt = t.is_for_sale ? `${formatEth(t.harga_resale)} ETH (Sedang Dijual)` : "Tidak Sedang Dijual";
 
         const stubHtml = buildTicketStubHTML({
             serialText: `ID #${String(t.id).padStart(3, "0")}`,
@@ -753,7 +762,7 @@ function openDetailModal(payload) {
                         <span style="color:#CBD5E1; margin-left:8px; font-family:'JetBrains Mono',monospace;">${shortAddr(h[1])}</span>
                     </div>
                     <div style="color:#94A3B8;">
-                        <strong style="color:#F8FAFC;">${Number(ethers.formatEther(h[2])).toFixed(4)} ETH</strong> &bull; ${formatTimestampFull(h[3])}
+                        <strong style="color:#F8FAFC;">${formatEth(ethers.formatEther(h[2]))} ETH</strong> &bull; ${formatTimestampFull(h[3])}
                     </div>
                 </div>
             `).join("")
@@ -774,8 +783,8 @@ function openDetailModal(payload) {
                 </div>
                 <div class="stx-card">
                     <div class="stx-card-title">Harga & Kepemilikan On-Chain</div>
-                    <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Harga Utama:</strong> ${t.harga_utama.toFixed(4)} ETH</p>
-                    <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Batas Maksimal Resale:</strong> ${t.batas_resale.toFixed(4)} ETH</p>
+                    <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Harga Utama:</strong> ${formatEth(t.harga_utama)} ETH</p>
+                    <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Batas Maksimal Resale:</strong> ${formatEth(t.batas_resale)} ETH</p>
                     <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:6px;"><strong>Status Pasar Sekunder:</strong> <span style="color:#38BDF8;">${resaleTxt}</span></p>
                     <p style="font-size:0.86rem; color:#CBD5E1; margin-bottom:4px;"><strong>Status Pemilik:</strong> <span class="badge-cyan">${ownerTag}</span></p>
                     <p style="font-size:0.78rem; color:#94A3B8; margin-bottom:0; word-break:break-all;"><strong>Alamat Pemilik:</strong> <code>${t.current_owner}</code></p>
@@ -879,7 +888,7 @@ async function renderDashboard(container) {
                         <span style="color:#94A3B8; margin-left:6px;">${escapeHtml(item.nama_konser)}</span>
                     </div>
                     <div style="text-align:right;">
-                        <span style="color:#38BDF8; font-weight:600;">${item.harga_eth.toFixed(3)} ETH</span>
+                        <span style="color:#38BDF8; font-weight:600;">${formatEth(item.harga_eth)} ETH</span>
                         <span style="color:#64748B; font-size:0.74rem; margin-left:6px;">${d}</span>
                     </div>
                 </div>
@@ -1146,12 +1155,12 @@ function renderMintTiket(container) {
 
                 <div class="grid-2">
                     <div class="form-group">
-                        <label class="form-label">Harga Utama (ETH)</label>
-                        <input type="number" id="mint-harga" class="stx-input" min="0.001" step="0.01" value="0.05" />
+                        <label class="form-label" for="mint-harga">Harga Utama (ETH)</label>
+                        <input type="number" id="mint-harga" class="stx-input" min="0.000001" value="0.005" step="any" />
                     </div>
                     <div class="form-group">
-                        <label class="form-label">Batas Maksimum Resale (ETH)</label>
-                        <input type="number" id="mint-batas" class="stx-input" min="0.001" step="0.01" value="0.07" />
+                        <label class="form-label" for="mint-batas">Batas Maksimum Resale (ETH)</label>
+                        <input type="number" id="mint-batas" class="stx-input" min="0.000001" value="0.007" step="any" />
                     </div>
                 </div>
 
@@ -1375,7 +1384,7 @@ function renderTicketPurchase(container) {
             <hr class="divider" />
             <div class="checkout-row">
                 <div style="font-size:0.9rem; color:#CBD5E1;">Estimasi Harga (ETH)</div>
-                <div id="tp-est-total" style="font-size:1.15rem; font-weight:800; color:#F8FAFC;">${chosenEv.harga_utama.toFixed(2)} ETH</div>
+                <div id="tp-est-total" style="font-size:1.15rem; font-weight:800; color:#F8FAFC;">${formatEth(chosenEv.harga_utama)} ETH</div>
                 <button type="button" id="btn-tp-buy" class="btn-primary" ${isPromotor ? "disabled" : ""}>Beli Tiket Utama</button>
             </div>
         `;
@@ -1393,7 +1402,7 @@ function renderTicketPurchase(container) {
                 <select id="tp-event-select" class="stx-select">
                     ${evList.map((e) => `
                         <option value="${escapeHtml(e.key)}" ${e.key === state.tpSelectedKey ? "selected" : ""}>
-                            ${escapeHtml(e.nama_konser)} (${e.harga_utama.toFixed(2)} ETH) — ${e.available_ids.length} Tersedia
+                            ${escapeHtml(e.nama_konser)} (${formatEth(e.harga_utama)} ETH) — ${e.available_ids.length} Tersedia
                         </option>
                     `).join("")}
                 </select>
@@ -1435,7 +1444,7 @@ function renderTicketPurchase(container) {
         if (!rawStr || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
             qtyAlert.className = "alert-box alert-danger";
             qtyAlert.textContent = "Jumlah tiket minimal 1 bilangan bulat (tidak boleh 0, negatif, atau desimal).";
-            estTotalEl.textContent = "0.00 ETH";
+            estTotalEl.textContent = "0 ETH";
             buyBtn.disabled = true;
             return null;
         }
@@ -1443,7 +1452,7 @@ function renderTicketPurchase(container) {
         if (parsed > availCount) {
             qtyAlert.className = "alert-box alert-danger";
             qtyAlert.textContent = `Jumlah tiket yang diminta (${parsed}) melebihi sisa stok tersedia (${availCount} tiket).`;
-            estTotalEl.textContent = "0.00 ETH";
+            estTotalEl.textContent = "0 ETH";
             buyBtn.disabled = true;
             return null;
         }
@@ -1451,7 +1460,7 @@ function renderTicketPurchase(container) {
         qtyAlert.className = "hidden";
         qtyAlert.textContent = "";
         const totalWei = chosenEv.harga_utama_wei * BigInt(parsed);
-        estTotalEl.textContent = `${Number(ethers.formatEther(totalWei)).toFixed(2)} ETH`;
+        estTotalEl.textContent = `${formatEth(ethers.formatEther(totalWei))} ETH`;
         buyBtn.disabled = state.activeWallet === state.contractOwner;
         return { qty: parsed, totalWei };
     };
@@ -1503,7 +1512,7 @@ async function renderSekunderTiket(container) {
     } catch (_) {
         pendingWei = 0n;
     }
-    const pendingEthFormatted = Number(ethers.formatEther(pendingWei)).toFixed(4);
+    const pendingEthFormatted = formatEth(ethers.formatEther(pendingWei));
     const hasPendingFunds = pendingWei > 0n;
 
     if (isJual) {
@@ -1542,9 +1551,9 @@ async function renderSekunderTiket(container) {
         const defaultPrice = initialSellTicket
             ? Math.min(
                 initialSellTicket.batas_resale,
-                Math.max(initialSellTicket.harga_utama, Number((initialSellTicket.harga_utama * 1.1).toFixed(3)))
+                Math.max(initialSellTicket.harga_utama, Number((initialSellTicket.harga_utama * 1.1).toFixed(6)))
             )
-            : 0.05;
+            : 0.005;
 
         const withdrawSectionHtml = `
             <hr class="divider" />
@@ -1554,7 +1563,7 @@ async function renderSekunderTiket(container) {
                         💰 Saldo siap tarik: <strong>${pendingEthFormatted} ETH</strong> (hasil penjualan tiket sekunder / royalti).
                        </div>`
                 : `<p style="font-size:0.84rem; color:var(--color-ink-muted); line-height:1.5; margin-bottom:0.75rem;">
-                        Saldo tersedia untuk ditarik: <strong style="color:var(--color-ink); font-family:'JetBrains Mono',monospace;">0.0000 ETH</strong>. Dana hasil penjualan resale (90%) maupun royalti promotor (10%) otomatis terakumulasi di sini setelah tiket terjual.
+                        Saldo tersedia untuk ditarik: <strong style="color:var(--color-ink); font-family:'JetBrains Mono',monospace;">0 ETH</strong>. Dana hasil penjualan resale (90%) maupun royalti promotor (10%) otomatis terakumulasi di sini setelah tiket terjual.
                        </p>`
             }
             <div style="display:flex; justify-content:flex-end;">
@@ -1578,7 +1587,7 @@ async function renderSekunderTiket(container) {
                             <div style="font-size:0.92rem; color:var(--color-ink); font-weight:600; margin-bottom:0.35rem;">
                                 ID #${String(t.id).padStart(3, "0")} &mdash; ${escapeHtml(t.nama_konser)}
                             </div>
-                            <span class="badge-amber">Terdaftar: ${t.harga_resale.toFixed(2)} ETH</span>
+                            <span class="badge-amber">Terdaftar: ${formatEth(t.harga_resale)} ETH</span>
                         </div>
                         <button type="button" class="btn-secondary btn-sec-cancel" data-cancel-id="${t.id}" style="flex-shrink:0;">
                             Batalkan Listing
@@ -1621,9 +1630,7 @@ async function renderSekunderTiket(container) {
                     </div>
                     <div class="form-group">
                         <label class="form-label" for="sec-sell-price">Harga Jual Resale (ETH)</label>
-                        <input type="number" id="sec-sell-price" class="stx-input" min="${initialSellTicket.harga_utama}" max="${initialSellTicket.batas_resale}" value="${defaultPrice.toFixed(
-                    2
-                )}" step="0.01" />
+                        <input type="number" id="sec-sell-price" class="stx-input" min="${formatEth(initialSellTicket.harga_utama)}" max="${formatEth(initialSellTicket.batas_resale)}" value="${formatEth(defaultPrice)}" step="any" />
                         <div id="sec-sell-alert" class="hidden" style="margin-top:0.5rem;"></div>
                         <div id="sec-max-hint" class="form-hint" style="margin-top:4px;"></div>
                     </div>
@@ -1652,7 +1659,7 @@ async function renderSekunderTiket(container) {
                     (t, idx) =>
                         `<option value="${idx}">ID #${String(t.id).padStart(3, "0")}: ${escapeHtml(
                             t.nama_konser
-                        )} (${t.harga_resale.toFixed(2)} ETH) - Penjual: ${shortAddr(t.current_owner)}</option>`
+                        )} (${formatEth(t.harga_resale)} ETH) - Penjual: ${shortAddr(t.current_owner)}</option>`
                 )
                 .join("");
 
@@ -1675,9 +1682,8 @@ async function renderSekunderTiket(container) {
                         <div style="font-size:0.9rem; color:#CBD5E1;">Estimasi Harga (ETH)</div>
                         <div style="font-size:0.75rem; color:#94A3B8; margin-top:2px;">*Sudah termasuk royalti 10% untuk promotor</div>
                     </div>
-                    <div id="sec-buy-price-display" style="font-size:1.15rem; font-weight:800; color:#F8FAFC;">${firstItem.harga_resale.toFixed(
-                2
-            )} ETH</div>
+                    <div id="sec-buy-price-display" style="font-size:1.15rem; font-weight:800; color:#F8FAFC;">${formatEth(firstItem.harga_resale)} ETH
+                    </div>
                     <button type="button" id="btn-sec-buy" class="btn-primary" ${isSelfOwned ? "disabled" : ""}>🛍️ Beli Tiket Sekunder</button>
                 </div>
             </div>
@@ -1814,7 +1820,7 @@ async function renderSekunderTiket(container) {
 
             if (priceWei < tk.harga_utama_wei) {
                 sellAlert.className = "alert-box alert-danger";
-                sellAlert.textContent = `Harga resale tidak boleh kurang dari harga utama (${tk.harga_utama.toFixed(2)} ETH).`;
+                sellAlert.textContent = `Harga resale tidak boleh kurang dari harga utama (${formatEth(tk.harga_utama)} ETH).`;
                 maxHint.textContent = "";
                 listBtn.disabled = true;
                 return null;
@@ -1822,7 +1828,7 @@ async function renderSekunderTiket(container) {
 
             if (priceWei > tk.batas_resale_wei) {
                 sellAlert.className = "alert-box alert-danger";
-                sellAlert.textContent = `Harga resale (${numVal.toFixed(2)} ETH) melebihi batas maksimal promotor (${tk.batas_resale.toFixed(2)} ETH).`;
+                sellAlert.textContent = `Harga resale (${formatEth(numVal)} ETH) melebihi batas maksimal promotor (${formatEth(tk.batas_resale)} ETH).`;
                 maxHint.textContent = "";
                 listBtn.disabled = true;
                 return null;
@@ -1832,11 +1838,11 @@ async function renderSekunderTiket(container) {
             sellAlert.textContent = "";
             const royaltiWei = (priceWei * 10n) / 100n;
             const penjualWei = priceWei - royaltiWei;
-            maxHint.textContent = `*Rentang sah: ${tk.harga_utama.toFixed(2)} – ${tk.batas_resale.toFixed(
-                2
-            )} ETH • Anda menerima 90% (${Number(ethers.formatEther(penjualWei)).toFixed(4)} ETH), royalti promotor 10% (${Number(
+            maxHint.textContent = `*Rentang sah: ${formatEth(tk.harga_utama)} – ${formatEth(
+                tk.batas_resale
+            )} ETH • Anda menerima 90% (${formatEth(ethers.formatEther(penjualWei))} ETH), royalti promotor 10% (${formatEth(
                 ethers.formatEther(royaltiWei)
-            ).toFixed(4)} ETH)`;
+            )} ETH)`;
             listBtn.disabled = false;
             return { tk, priceWei };
         };
@@ -1847,11 +1853,11 @@ async function renderSekunderTiket(container) {
             if (tk) {
                 const defP = Math.min(
                     tk.batas_resale,
-                    Math.max(tk.harga_utama, Number((tk.harga_utama * 1.1).toFixed(3)))
+                    Math.max(tk.harga_utama, Number((tk.harga_utama * 1.1).toFixed(6)))
                 );
-                priceInput.min = String(tk.harga_utama);
-                priceInput.max = String(tk.batas_resale);
-                priceInput.value = defP.toFixed(2);
+                priceInput.min = formatEth(tk.harga_utama);
+                priceInput.max = formatEth(tk.batas_resale);
+                priceInput.value = formatEth(defP);
                 validateSellForm();
             }
         });
@@ -1891,7 +1897,7 @@ async function renderSekunderTiket(container) {
             const idx = parseInt(buySelect.value, 10);
             const tk = resaleListings[idx];
             if (tk) {
-                document.getElementById("sec-buy-price-display").textContent = `${tk.harga_resale.toFixed(2)} ETH`;
+                document.getElementById("sec-buy-price-display").textContent = `${formatEth(tk.harga_resale)} ETH`;
                 const selfOwned = tk.current_owner === state.activeWallet;
                 if (selfAlert) {
                     selfAlert.className = selfOwned ? "alert-box alert-warning" : "hidden";
@@ -1963,7 +1969,7 @@ function renderMyTiket(container) {
                 badge = `<span class="badge-slate">USED &bull; CHECK-IN</span>`;
                 foot = "Tiket telah digunakan di pintu masuk venue";
             } else if (tk.is_for_sale) {
-                badge = `<span class="badge-amber">DIJUAL: ${tk.harga_resale.toFixed(2)} ETH</span>`;
+                badge = `<span class="badge-amber">DIJUAL: ${formatEth(tk.harga_resale)} ETH</span>`;
                 foot = "Aktif terdaftar di Pasar Sekunder";
             } else if (tk.status === 0) {
                 badge = `<span class="badge-cyan">MINTED &bull; PROMOTOR</span>`;
@@ -2138,7 +2144,7 @@ function renderVerification(container) {
                 <div style="padding:6px 0; border-bottom:1px solid #263550; font-size:0.8rem;">
                     <div style="display:flex; justify-content:space-between;">
                         <span class="badge-cyan">${escapeHtml(h[0])}</span>
-                        <span style="color:#F8FAFC; font-weight:600;">${Number(ethers.formatEther(h[2])).toFixed(3)} ETH</span>
+                        <span style="color:#F8FAFC; font-weight:600;">${formatEth(ethers.formatEther(h[2]))} ETH</span>
                     </div>
                     <div style="color:#94A3B8; margin-top:3px; font-size:0.75rem;">
                         Aktor: <code>${shortAddr(h[1])}</code> &bull; ${formatTimestampFull(h[3])}
@@ -2153,7 +2159,7 @@ function renderVerification(container) {
                         <div style="font-size:0.8rem; font-weight:700; color:#38BDF8; margin-bottom:0.5rem;">DATA ON-CHAIN TERVERIFIKASI</div>
                         <p style="font-size:0.83rem; color:#CBD5E1; margin-bottom:5px; word-break:break-all;"><strong>Pemilik Sah:</strong><br/><code>${targetT.current_owner}</code></p>
                         <p style="font-size:0.83rem; color:#CBD5E1; margin-bottom:5px;"><strong>Status Tiket:</strong> ${STATUS_DESC[targetT.status]}</p>
-                        <p style="font-size:0.83rem; color:#CBD5E1; margin-bottom:5px;"><strong>Sedang Dijual Resale:</strong> ${targetT.is_for_sale ? `Ya (${targetT.harga_resale.toFixed(2)} ETH)` : "Tidak"}</p>
+                        <p style="font-size:0.83rem; color:#CBD5E1; margin-bottom:5px;"><strong>Sedang Dijual Resale:</strong> ${targetT.is_for_sale ? `Ya (${formatEth(targetT.harga_resale)} ETH)` : "Tidak"}</p>
                         <p style="font-size:0.83rem; color:#CBD5E1; margin-bottom:0;"><strong>Lokasi Lengkap:</strong> ${escapeHtml(targetT.lokasi)}</p>
                     </div>
                     <div style="background:#192338; border:1px solid #263550; border-radius:10px; padding:1rem;">
@@ -2291,4 +2297,3 @@ document.addEventListener("DOMContentLoaded", async () => {
         });
     }
 });
-
