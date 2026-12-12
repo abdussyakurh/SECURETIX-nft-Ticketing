@@ -23,7 +23,9 @@ const state = {
     preselectResaleTicket: null,
 
     // Blockchain & Wallet
-    contractAddress: DEFAULT_CONTRACT_ADDRESS,
+    contractAddress: typeof DEFAULT_CONTRACT_ADDRESS !== "undefined"
+        ? DEFAULT_CONTRACT_ADDRESS
+        : (window.CONTRACT_ADDRESS || ""),
     readProvider: null,
     readContract: null,
     hardhatAccounts: [],
@@ -133,9 +135,13 @@ function formatTimestampFull(ts) {
 
 function showToast(message, type = "info") {
     const box = document.getElementById("toast-container");
+    if (!box) return;
     const el = document.createElement("div");
     el.className = `toast-item ${type}`;
-    el.innerHTML = message;
+    const safeHtml = escapeHtml(message)
+        .replace(/&lt;code&gt;/g, "<code>")
+        .replace(/&lt;\/code&gt;/g, "</code>");
+    el.innerHTML = safeHtml;
     box.appendChild(el);
     setTimeout(() => {
         el.style.opacity = "0";
@@ -146,9 +152,11 @@ function showToast(message, type = "info") {
 
 const CUSTOM_ERROR_MAP = {
     HanyaOwner: "Akses ditolak: Hanya Promotor (Owner kontrak) yang berhak menjalankan aksi ini.",
+    BukanCalonOwner: "Akses ditolak: Wallet aktif bukan calon Owner baru yang ditunjuk.",
     BukanValidatorResmi: "Akses ditolak: Hanya Promotor atau Vendor Gate resmi yang berwenang melakukan Check-In.",
+    TiketSudahAda: "Tiket dengan ID tersebut sudah terdaftar di blockchain.",
     TiketTidakAda: "Tiket dengan ID tersebut tidak ditemukan di blockchain.",
-    DataTidakValid: "Data tidak valid: Harga utama harus > 0 dan batas maksimum resale >= harga utama.",
+    DataTidakValid: "Data tidak valid: Periksa kembali kelengkapan data, panjang metadata, harga utama, dan batas resale.",
     TiketSudahTerjual: "Tiket ini sudah terjual di pasar utama.",
     TiketBelumDibeliUtama: "Tiket belum dibeli di pasar utama (masih MINTED), tidak dapat Check-In.",
     TiketSudahTerpakai: "Tiket ini sudah digunakan untuk Check-In (status USED).",
@@ -159,7 +167,14 @@ const CUSTOM_ERROR_MAP = {
     BelumTerdaftarPenjual: "Wallet belum terdaftar sebagai penjual resmi. Silakan daftar terlebih dahulu.",
     TiketTidakDijual: "Tiket ini sedang tidak dijual di pasar sekunder.",
     BeliKeDiriSendiri: "Anda tidak dapat membeli tiket yang sedang Anda jual sendiri.",
-    MelebihiBatasResale: "Harga resale melebihi batas maksimum yang ditetapkan Promotor (Anti-Scalping)."
+    MelebihiBatasResale: "Harga resale melebihi batas maksimum yang ditetapkan Promotor (Anti-Scalping).",
+    KurangDariHargaUtama: "Harga resale tidak boleh lebih rendah dari harga utama tiket.",
+    TransferDanaGagal: "Transfer dana ETH ke alamat penerima gagal dieksekusi oleh jaringan.",
+    StokTiketHabis: "Stok tiket utama untuk konser ini sudah habis terjual.",
+    KuotaTiketTidakCukup: "Jumlah tiket yang diminta melebihi sisa stok yang tersedia.",
+    DuplikatIdTiket: "Terdapat duplikasi ID tiket dalam satu permintaan pembelian batch.",
+    SaldoKosong: "Tidak ada saldo penjualan atau royalti yang tersedia untuk ditarik.",
+    KontrakSedangDijeda: "Transaksi ditahan sementara karena kontrak sedang dalam mode darurat (Paused)."
 };
 
 function formatContractError(err) {
@@ -174,6 +189,9 @@ function formatContractError(err) {
     } catch (_) { }
 
     const rawMsg = err?.reason || err?.shortMessage || err?.message || String(err);
+    if (rawMsg.includes("user rejected") || rawMsg.includes("ACTION_REJECTED")) {
+        return "Transaksi dibatalkan oleh pengguna melalui wallet.";
+    }
     for (const [errName, friendly] of Object.entries(CUSTOM_ERROR_MAP)) {
         if (rawMsg.includes(errName)) return friendly;
     }
@@ -184,16 +202,31 @@ function formatContractError(err) {
 // 3. BLOCKCHAIN CONNECTION & SYNC
 // ==============================================================================
 async function resolveContractAddress() {
-    try {
-        const res = await fetch("./deployment.json", { cache: "no-store" });
-        if (res.ok) {
-            const data = await res.json();
-            if (data.address) {
-                state.contractAddress = ethers.getAddress(data.address);
+    state.expectedChainId = typeof EXPECTED_CHAIN_ID !== "undefined" ? Number(EXPECTED_CHAIN_ID) : 31337;
+    const fallbackAddress =
+        typeof DEFAULT_CONTRACT_ADDRESS !== "undefined"
+            ? DEFAULT_CONTRACT_ADDRESS
+            : window.CONTRACT_ADDRESS || "";
+
+    const candidatePaths = ["./deployment.json", "../deployment.json"];
+    for (const filePath of candidatePaths) {
+        try {
+            const res = await fetch(filePath, { cache: "no-store" });
+            if (res.ok) {
+                const data = await res.json();
+                if (data && data.chainId) {
+                    state.expectedChainId = Number(data.chainId);
+                }
+                if (data && data.address && ethers.isAddress(data.address)) {
+                    state.contractAddress = ethers.getAddress(data.address);
+                    return;
+                }
             }
-        }
-    } catch (_) {
-        state.contractAddress = ethers.getAddress(DEFAULT_CONTRACT_ADDRESS);
+        } catch (_) { }
+    }
+
+    if (fallbackAddress && ethers.isAddress(fallbackAddress)) {
+        state.contractAddress = ethers.getAddress(fallbackAddress);
     }
 }
 
@@ -202,13 +235,75 @@ async function initBlockchain() {
     document.getElementById("sb-contract-addr").textContent = shortAddr(state.contractAddress);
 
     try {
-        state.readProvider = new ethers.JsonRpcProvider(RPC_URL);
-        const net = await state.readProvider.getNetwork();
-        state.chainId = Number(net.chainId);
-        state.blockNumber = await state.readProvider.getBlockNumber();
+        let providerReady = false;
 
-        const rawAccounts = await state.readProvider.send("eth_accounts", []);
-        state.hardhatAccounts = rawAccounts.map((a) => ethers.getAddress(a));
+        // 1. Coba hubungkan ke RPC_URL (Hardhat Lokal atau RPC Publik yang dikonfigurasi)
+        try {
+            const rpcProv = new ethers.JsonRpcProvider(RPC_URL);
+            const net = await rpcProv.getNetwork();
+            state.readProvider = rpcProv;
+            state.chainId = Number(net.chainId);
+            state.blockNumber = await rpcProv.getBlockNumber();
+            providerReady = true;
+        } catch (_) {
+            // 2. Fallback otomatis ke window.ethereum (MetaMask) saat di-deploy online tanpa node lokal
+            if (window.ethereum) {
+                const browserProv = new ethers.BrowserProvider(window.ethereum);
+                const net = await browserProv.getNetwork();
+                state.readProvider = browserProv;
+                state.chainId = Number(net.chainId);
+                state.blockNumber = await browserProv.getBlockNumber();
+                providerReady = true;
+            }
+        }
+
+        if (!providerReady) {
+            throw new Error(`RPC (${RPC_URL}) tidak aktif dan ekstensi wallet tidak terdeteksi.`);
+        }
+
+        try {
+            const rawAccounts = await state.readProvider.send("eth_accounts", []);
+            state.hardhatAccounts = Array.isArray(rawAccounts)
+                ? rawAccounts.map((a) => ethers.getAddress(a))
+                : [];
+        } catch (_) {
+            state.hardhatAccounts = [];
+        }
+
+        if (!state.activeWallet && state.hardhatAccounts.length > 0) {
+            state.activeWallet = state.hardhatAccounts[0];
+        }
+
+        // Otomatis hubungkan ulang jika MetaMask sudah pernah di-connect pada situs ini
+        if (window.ethereum && state.hardhatAccounts.length === 0) {
+            try {
+                const mmAccounts = await window.ethereum.request({ method: "eth_accounts" });
+                if (Array.isArray(mmAccounts) && mmAccounts.length > 0) {
+                    const browserProv = new ethers.BrowserProvider(window.ethereum);
+                    const mmNet = await browserProv.getNetwork();
+                    if (Number(mmNet.chainId) === Number(state.expectedChainId)) {
+                        state.readProvider = browserProv;
+                        state.chainId = Number(mmNet.chainId);
+                        state.metaMaskSigner = await browserProv.getSigner();
+                        state.activeWallet = ethers.getAddress(mmAccounts[0]);
+                        state.useMetaMask = true;
+                    }
+                }
+            } catch (_) { }
+        }
+
+        // Pastikan kontrak benar-benar ter-deploy pada alamat aktif di jaringan RPC
+        const deployedCode = await state.readProvider.getCode(state.contractAddress);
+        if (!deployedCode || deployedCode === "0x") {
+            const alertBox = document.getElementById("global-alert-box");
+            alertBox.className = "alert-box alert-warning";
+            alertBox.innerHTML = `
+                <strong>⚠️ Smart Contract belum ditemukan pada alamat <code>${state.contractAddress}</code></strong><br/>
+                Pastikan jaringan wallet sesuai (Chain ID: <code>${state.expectedChainId}</code>) dan kontrak sudah di-deploy.
+            `;
+            await renderSidebar();
+            return;
+        }
 
         state.readContract = new ethers.Contract(state.contractAddress, CONTRACT_ABI, state.readProvider);
 
@@ -219,18 +314,14 @@ async function initBlockchain() {
             state.vendorResmi = ethers.getAddress(await state.readContract.vendorResmi());
         } catch (_) { }
 
-        if (!state.activeWallet && state.hardhatAccounts.length > 0) {
-            state.activeWallet = state.hardhatAccounts[0];
-        }
-
         document.getElementById("global-alert-box").classList.add("hidden");
         await refreshAllData();
     } catch (err) {
         const alertBox = document.getElementById("global-alert-box");
         alertBox.className = "alert-box alert-danger";
         alertBox.innerHTML = `
-            <strong>❌ Tidak dapat terhubung ke Hardhat Network (${RPC_URL})</strong><br/>
-            Pastikan terminal <code>npx hardhat node</code> dan deploy kontrak sudah dijalankan, lalu refresh halaman ini.
+            <strong>❌ Tidak dapat terhubung ke jaringan Blockchain (${escapeHtml(RPC_URL)})</strong><br/>
+            Untuk simulasi lokal pastikan <code>npx hardhat node</code> berjalan, atau hubungkan <strong>MetaMask</strong> pada Chain ID <code>${state.expectedChainId}</code>.
         `;
         document.getElementById("sb-conn-status").className = "sb-conn-err";
         document.getElementById("sb-conn-status").textContent = "● Terputus";
@@ -376,8 +467,10 @@ async function renderSidebar() {
         TICKET_MINTED: "Mint Tiket",
         PRIMARY_PURCHASED: "Beli Tiket",
         TICKET_LISTED_FOR_RESALE: "Listing Resale",
+        TICKET_RESALE_CANCELLED: "Batal Resale",
         RESALE_PURCHASED: "Beli Resale",
-        TICKET_CHECKIN: "Check-In"
+        TICKET_CHECKIN: "Check-In",
+        DIRECT_NFT_TRANSFER: "Transfer NFT"
     };
 
     if (state.allHistory.length === 0) {
@@ -471,6 +564,7 @@ function setupNavbarAndSidebarEvents() {
     });
 
     // Connect MetaMask
+    // Connect MetaMask dengan validasi Chain ID jaringan
     document.getElementById("btn-connect-metamask").addEventListener("click", async () => {
         const statEl = document.getElementById("mm-status-text");
         if (!window.ethereum) {
@@ -480,15 +574,38 @@ function setupNavbarAndSidebarEvents() {
         try {
             const browserProvider = new ethers.BrowserProvider(window.ethereum);
             const accounts = await browserProvider.send("eth_requestAccounts", []);
-            state.metaMaskSigner = await browserProvider.getSigner();
+            const net = await browserProvider.getNetwork();
+            const currentChainId = Number(net.chainId);
+            const targetChainId = Number(state.expectedChainId || 31337);
+
+            if (currentChainId !== targetChainId) {
+                const targetHex = "0x" + targetChainId.toString(16);
+                try {
+                    await window.ethereum.request({
+                        method: "wallet_switchEthereumChain",
+                        params: [{ chainId: targetHex }]
+                    });
+                } catch (_) {
+                    statEl.textContent = `⚠️ Jaringan salah (Chain ID ${currentChainId}). Pindahkan MetaMask ke Chain ID ${targetChainId}.`;
+                    showToast(`Jaringan MetaMask tidak cocok: aktif di Chain ID ${currentChainId}, seharusnya ${targetChainId}.`, "error");
+                    return;
+                }
+            }
+
+            const updatedProvider = new ethers.BrowserProvider(window.ethereum);
+            const updatedNet = await updatedProvider.getNetwork();
+            state.chainId = Number(updatedNet.chainId);
+            state.readProvider = updatedProvider;
+            state.readContract = new ethers.Contract(state.contractAddress, CONTRACT_ABI, updatedProvider);
+            state.metaMaskSigner = await updatedProvider.getSigner();
             state.activeWallet = ethers.getAddress(accounts[0]);
             state.useMetaMask = true;
+
             statEl.textContent = `✅ Terhubung: ${shortAddr(state.activeWallet)}`;
-            await renderSidebar();
-            await renderActivePage();
-            showToast(`Terhubung ke MetaMask (${shortAddr(state.activeWallet)})`, "success");
+            await refreshAllData();
+            showToast(`Terhubung ke MetaMask (${shortAddr(state.activeWallet)}) pada Chain ID ${state.chainId}`, "success");
         } catch (err) {
-            statEl.textContent = `Gagal: ${err.message}`;
+            statEl.textContent = `Gagal: ${formatContractError(err)}`;
         }
     });
 
@@ -956,6 +1073,7 @@ function renderEventList(container) {
 // ------------------------------------------------------------------------------
 function renderMintTiket(container) {
     const isOwner = state.activeWallet === state.contractOwner;
+    const MAX_LOKASI_LEN = 75;
 
     container.innerHTML = `
         <div class="page-title">Mint Tiket</div>
@@ -1010,13 +1128,20 @@ function renderMintTiket(container) {
                     </div>
                     <div class="form-group">
                         <label class="form-label">Jumlah Kuota Tiket (Mint Batch)</label>
-                        <input type="number" id="mint-qty" class="stx-input" min="1" max="25" value="3" />
+                        <input type="number" id="mint-qty" class="stx-input" min="1" max="25" step="1" value="3" />
                     </div>
                 </div>
 
                 <div class="form-group">
                     <label class="form-label">Lokasi Lengkap Venue</label>
-                    <input type="text" id="mint-lok" class="stx-input" value="Stadion Bima, Jl. Brigjen Dharsono, Cirebon" />
+                    <input
+                        type="text"
+                        id="mint-lok"
+                        class="stx-input"
+                        maxlength="${MAX_LOKASI_LEN}"
+                        value="Stadion Bima, Jl. Brigjen Dharsono, Cirebon"
+                    />
+                    <div id="mint-lok-counter" class="form-hint" style="margin-top:4px;">43/${MAX_LOKASI_LEN} karakter</div>
                 </div>
 
                 <div class="grid-2">
@@ -1035,14 +1160,14 @@ function renderMintTiket(container) {
                     <input type="text" id="mint-uri" class="stx-input" value="ipfs://QmTikeKonser2026" />
                 </div>
 
-                <button type="button" id="btn-exec-mint" class="btn-primary">Mint & Terbitkan Tiket</button>
+                <button type="button" id="btn-exec-mint" class="btn-primary" ${!isOwner ? "disabled" : ""}>Mint & Terbitkan Tiket</button>
             </div>
 
             <div class="stx-card">
                 <div class="stx-card-title">PRATINJAU KARTU TIKET (LIVE PREVIEW)</div>
                 <div id="mint-live-preview"></div>
                 <div class="form-hint" style="margin-top:0.65rem;">
-                    Detail kategori, tanggal, jam, dan lokasi otomatis dikemas ke dalam <code>metadataURI</code> NFT on-chain.
+                    Detail kategori, tanggal, jam, dan lokasi otomatis dikemas ke dalam <code>metadataURI</code> NFT on-chain (maks. 512 byte).
                 </div>
             </div>
         </div>
@@ -1061,10 +1186,18 @@ function renderMintTiket(container) {
         const kat = document.getElementById("mint-kat").value;
         const tgl = formatDateID(document.getElementById("mint-tgl").value);
         const jam = (document.getElementById("mint-jam").value || "19:00") + " WIB";
-        const qty = Math.max(1, Number(document.getElementById("mint-qty").value) || 1);
-        const lok = document.getElementById("mint-lok").value || "Lokasi Venue";
-        const harga = Number(document.getElementById("mint-harga").value) || 0;
-        const batas = Number(document.getElementById("mint-batas").value) || 0;
+        const qtyRaw = Number(document.getElementById("mint-qty").value);
+        const qty = Number.isFinite(qtyRaw) && qtyRaw >= 1 ? Math.min(25, Math.floor(qtyRaw)) : 1;
+        const lokInput = document.getElementById("mint-lok");
+        const lokRaw = lokInput ? lokInput.value : "";
+        const lok = lokRaw || "Lokasi Venue";
+        const harga = Math.max(0, Number(document.getElementById("mint-harga").value) || 0);
+        const batas = Math.max(0, Number(document.getElementById("mint-batas").value) || 0);
+
+        const lokCounter = document.getElementById("mint-lok-counter");
+        if (lokCounter) {
+            lokCounter.textContent = `${lokRaw.length}/${MAX_LOKASI_LEN} karakter`;
+        }
 
         document.getElementById("mint-live-preview").innerHTML = buildTicketStubHTML({
             serialText: `NEW #${String(state.allTickets.length + 1).padStart(3, "0")}`,
@@ -1102,41 +1235,69 @@ function renderMintTiket(container) {
     bindPickerTrigger("btn-pick-jam", "mint-jam");
 
     document.getElementById("btn-exec-mint").addEventListener("click", async () => {
+        if (state.activeWallet !== state.contractOwner) {
+            return showToast("Akses ditolak: Hanya Promotor (Owner kontrak) yang berhak mencetak tiket.", "error");
+        }
+
         const nama = document.getElementById("mint-nama").value.trim();
         const kat = document.getElementById("mint-kat").value;
         const tgl = formatDateID(document.getElementById("mint-tgl").value);
         const jam = (document.getElementById("mint-jam").value || "19:00") + " WIB";
-        const qty = Math.max(1, Number(document.getElementById("mint-qty").value) || 1);
+        const qtyRaw = Number(document.getElementById("mint-qty").value.trim());
         const lok = document.getElementById("mint-lok").value.trim();
-        const harga = Number(document.getElementById("mint-harga").value);
-        const batas = Number(document.getElementById("mint-batas").value);
-        const baseUri = document.getElementById("mint-uri").value.trim();
+        const hargaStr = document.getElementById("mint-harga").value.trim();
+        const batasStr = document.getElementById("mint-batas").value.trim();
+        const baseUri = document.getElementById("mint-uri").value.trim() || "ipfs://QmTikeKonser2026";
 
         if (!nama) return showToast("Nama konser tidak boleh kosong.", "error");
-        if (batas < harga) return showToast("Batas maksimum resale tidak boleh lebih kecil dari harga utama.", "error");
+        if (!lok) return showToast("Lokasi lengkap venue tidak boleh kosong.", "error");
+        if (lok.length > MAX_LOKASI_LEN) {
+            return showToast(`Lokasi lengkap venue maksimal ${MAX_LOKASI_LEN} karakter (saat ini ${lok.length} karakter).`, "error");
+        }
+        if (!Number.isInteger(qtyRaw) || qtyRaw < 1 || qtyRaw > 25) {
+            return showToast("Jumlah kuota tiket harus bilangan bulat antara 1 sampai 25.", "error");
+        }
+
+        let hargaWei, batasWei;
+        try {
+            hargaWei = ethers.parseEther(hargaStr);
+            batasWei = ethers.parseEther(batasStr);
+        } catch (_) {
+            return showToast("Format nominal ETH pada harga utama atau batas resale tidak valid.", "error");
+        }
+
+        if (hargaWei <= 0n) return showToast("Harga utama harus lebih besar dari 0 ETH.", "error");
+        if (batasWei < hargaWei) return showToast("Batas maksimum resale tidak boleh lebih kecil dari harga utama.", "error");
+
+        const packedUri = buildMetadataURI(kat, tgl, jam, lok, baseUri);
+        const uriByteLen = new TextEncoder().encode(packedUri).length;
+        if (uriByteLen > 512) {
+            return showToast(`Metadata terlalu panjang (${uriByteLen}/512 byte). Persingkat nama lokasi atau Base URI.`, "error");
+        }
 
         const btn = document.getElementById("btn-exec-mint");
         btn.disabled = true;
         btn.textContent = "Memproses Minting...";
 
         try {
-            const packedUri = buildMetadataURI(kat, tgl, jam, lok, baseUri);
             let lastHash = "";
-            for (let i = 0; i < qty; i++) {
+            for (let i = 0; i < qtyRaw; i++) {
                 lastHash = await executeContractTx("buatTiket", [
                     nama,
-                    ethers.parseEther(String(harga)),
-                    ethers.parseEther(String(batas)),
+                    hargaWei,
+                    batasWei,
                     packedUri
                 ]);
             }
-            showToast(`✅ Berhasil menerbitkan ${qty} tiket NFT! Tx: <code>${lastHash.slice(0, 16)}...</code>`, "success");
+            showToast(`✅ Berhasil menerbitkan ${qtyRaw} tiket NFT! Tx: <code>${lastHash.slice(0, 16)}...</code>`, "success");
             await refreshAllData();
         } catch (err) {
             showToast(`Gagal Mint Tiket: ${formatContractError(err)}`, "error");
         } finally {
-            btn.disabled = false;
-            btn.textContent = "Mint & Terbitkan Tiket";
+            if (document.body.contains(btn)) {
+                btn.disabled = state.activeWallet !== state.contractOwner;
+                btn.textContent = "Mint & Terbitkan Tiket";
+            }
         }
     });
 }
@@ -1145,6 +1306,7 @@ function renderMintTiket(container) {
 // HALAMAN 4: TICKET PURCHASE
 // ------------------------------------------------------------------------------
 function renderTicketPurchase(container) {
+    const isPromotor = state.activeWallet === state.contractOwner;
     const primaryEvents = new Map();
     for (const t of state.allTickets) {
         const key = `${t.nama_konser}|${t.harga_utama_wei}|${t.tanggal}|${t.lokasi}`;
@@ -1207,13 +1369,14 @@ function renderTicketPurchase(container) {
         actionAreaHtml = `
             <div class="form-group">
                 <label class="form-label">Jumlah Tiket yang Ingin Dibeli (Maks: ${availCount})</label>
-                <input type="number" id="tp-qty" class="stx-input" min="1" max="${availCount}" value="1" />
+                <input type="number" id="tp-qty" class="stx-input" min="1" max="${availCount}" step="1" value="1" />
+                <div id="tp-qty-alert" class="hidden" style="margin-top:0.5rem;"></div>
             </div>
             <hr class="divider" />
             <div class="checkout-row">
                 <div style="font-size:0.9rem; color:#CBD5E1;">Estimasi Harga (ETH)</div>
                 <div id="tp-est-total" style="font-size:1.15rem; font-weight:800; color:#F8FAFC;">${chosenEv.harga_utama.toFixed(2)} ETH</div>
-                <button type="button" id="btn-tp-buy" class="btn-primary">Beli Tiket Utama</button>
+                <button type="button" id="btn-tp-buy" class="btn-primary" ${isPromotor ? "disabled" : ""}>Beli Tiket Utama</button>
             </div>
         `;
     }
@@ -1224,6 +1387,7 @@ function renderTicketPurchase(container) {
 
         <div class="stx-card">
             <div class="stx-card-title">PEMBELIAN TIKET UTAMA</div>
+            ${isPromotor ? `<div class="alert-box alert-warning">⚠️ Wallet aktif saat ini adalah <strong>Promotor Utama (Owner)</strong>. Promotor tidak dapat membeli tiket utama miliknya sendiri. Pilih akun <strong>Penonton / Pembeli</strong> di Sidebar kiri.</div>` : ""}
             <div class="form-group">
                 <label class="form-label">Pilih Event / Konser yang Akan Dibeli</label>
                 <select id="tp-event-select" class="stx-select">
@@ -1261,31 +1425,64 @@ function renderTicketPurchase(container) {
 
     const qtyInp = document.getElementById("tp-qty");
     const buyBtn = document.getElementById("btn-tp-buy");
+    const qtyAlert = document.getElementById("tp-qty-alert");
+    const estTotalEl = document.getElementById("tp-est-total");
+
+    const validatePurchaseQty = () => {
+        const rawStr = qtyInp.value.trim();
+        const parsed = Number(rawStr);
+
+        if (!rawStr || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+            qtyAlert.className = "alert-box alert-danger";
+            qtyAlert.textContent = "Jumlah tiket minimal 1 bilangan bulat (tidak boleh 0, negatif, atau desimal).";
+            estTotalEl.textContent = "0.00 ETH";
+            buyBtn.disabled = true;
+            return null;
+        }
+
+        if (parsed > availCount) {
+            qtyAlert.className = "alert-box alert-danger";
+            qtyAlert.textContent = `Jumlah tiket yang diminta (${parsed}) melebihi sisa stok tersedia (${availCount} tiket).`;
+            estTotalEl.textContent = "0.00 ETH";
+            buyBtn.disabled = true;
+            return null;
+        }
+
+        qtyAlert.className = "hidden";
+        qtyAlert.textContent = "";
+        const totalWei = chosenEv.harga_utama_wei * BigInt(parsed);
+        estTotalEl.textContent = `${Number(ethers.formatEther(totalWei)).toFixed(2)} ETH`;
+        buyBtn.disabled = state.activeWallet === state.contractOwner;
+        return { qty: parsed, totalWei };
+    };
+
     if (qtyInp && buyBtn) {
-        qtyInp.addEventListener("input", () => {
-            const q = Math.min(availCount, Math.max(1, Number(qtyInp.value) || 1));
-            document.getElementById("tp-est-total").textContent = `${(chosenEv.harga_utama * q).toFixed(2)} ETH`;
-        });
+        qtyInp.addEventListener("input", validatePurchaseQty);
 
         buyBtn.addEventListener("click", async () => {
-            const q = Math.min(availCount, Math.max(1, Number(qtyInp.value) || 1));
-            const targetIds = chosenEv.available_ids.slice(0, q);
+            if (state.activeWallet === state.contractOwner) {
+                return showToast("Promotor utama tidak diperbolehkan membeli tiket utama miliknya sendiri.", "error");
+            }
+
+            const valid = validatePurchaseQty();
+            if (!valid) return;
+
+            const targetIds = chosenEv.available_ids.slice(0, valid.qty);
             buyBtn.disabled = true;
             buyBtn.textContent = "Memproses Pembelian...";
 
             try {
-                const bought = [];
-                for (const tid of targetIds) {
-                    await executeContractTx("beliTiketUtama", [tid], chosenEv.harga_utama_wei);
-                    bought.push(`#${String(tid).padStart(3, "0")}`);
-                }
-                showToast(`🎉 Pembelian utama berhasil untuk Tiket ${bought.join(", ")}!`, "success");
+                const txh = await executeContractTx("beliTiketUtamaBatch", [targetIds], valid.totalWei);
+                const bought = targetIds.map((tid) => `#${String(tid).padStart(3, "0")}`);
+                showToast(`🎉 Pembelian utama berhasil untuk Tiket ${bought.join(", ")}! Tx: <code>${txh.slice(0, 16)}...</code>`, "success");
                 await refreshAllData();
             } catch (err) {
                 showToast(`Gagal Beli Tiket Utama: ${formatContractError(err)}`, "error");
             } finally {
-                buyBtn.disabled = false;
-                buyBtn.textContent = "Beli Tiket Utama";
+                if (document.body.contains(buyBtn)) {
+                    buyBtn.disabled = state.activeWallet === state.contractOwner;
+                    buyBtn.textContent = "Beli Tiket Utama";
+                }
             }
         });
     }
@@ -1297,220 +1494,432 @@ function renderTicketPurchase(container) {
 async function renderSekunderTiket(container) {
     const isJual = state.sekunderMode === "jual";
 
-    let bodyHtml = "";
+    let mainContentHtml = "";
+    let pendingWei = 0n;
+    try {
+        if (state.readContract && state.activeWallet) {
+            pendingWei = BigInt(await state.readContract.pendingWithdrawals(state.activeWallet));
+        }
+    } catch (_) {
+        pendingWei = 0n;
+    }
+    const pendingEthFormatted = Number(ethers.formatEther(pendingWei)).toFixed(4);
+    const hasPendingFunds = pendingWei > 0n;
+
     if (isJual) {
         let alreadyRegistered = false;
         try {
-            if (state.readContract && state.activeWallet) {
-                alreadyRegistered = await state.readContract.isRegisteredSeller(state.activeWallet);
-            }
-        } catch (_) { }
+            alreadyRegistered = await state.readContract.isRegisteredSeller(state.activeWallet);
+        } catch (_) {
+            alreadyRegistered = false;
+        }
 
         const sellableTickets = state.allTickets.filter(
             (t) => t.current_owner === state.activeWallet && (t.status === 1 || t.status === 2) && !t.is_for_sale
         );
 
+        const activeListedTickets = state.allTickets.filter(
+            (t) => t.current_owner === state.activeWallet && t.is_for_sale && t.status !== 3
+        );
+
+        let defaultSellIdx = 0;
         if (state.preselectResaleTicket) {
-            state.secSellSelectedId = state.preselectResaleTicket;
+            const found = sellableTickets.findIndex((tk) => tk.id === state.preselectResaleTicket);
+            if (found >= 0) defaultSellIdx = found;
             state.preselectResaleTicket = null;
         }
-        if (sellableTickets.length > 0 && !sellableTickets.some((t) => t.id === state.secSellSelectedId)) {
-            state.secSellSelectedId = sellableTickets[0].id;
-        }
 
-        const chosenSell = sellableTickets.find((t) => t.id === state.secSellSelectedId);
-        const defaultResalePrice = chosenSell
-            ? Math.min(chosenSell.batas_resale, Number((chosenSell.harga_utama * 1.1).toFixed(3)))
+        const sellOptionsHtml = sellableTickets
+            .map(
+                (t, idx) =>
+                    `<option value="${idx}" ${idx === defaultSellIdx ? "selected" : ""}>${escapeHtml(
+                        t.nama_konser
+                    )} (ID Tiket: #${String(t.id).padStart(3, "0")})</option>`
+            )
+            .join("");
+
+        const initialSellTicket = sellableTickets[defaultSellIdx];
+        const defaultPrice = initialSellTicket
+            ? Math.min(
+                initialSellTicket.batas_resale,
+                Math.max(initialSellTicket.harga_utama, Number((initialSellTicket.harga_utama * 1.1).toFixed(3)))
+            )
             : 0.05;
 
-        const sellFormHtml = sellableTickets.length === 0
-            ? `<div class="alert-box alert-info">Wallet aktif belum memiliki tiket berstatus ISSUED/RESOLD yang siap di-listing.</div>`
-            : `
-                <div class="form-group">
-                    <label class="form-label">Pilih Tiket yang Akan Dijual (Milik Wallet Anda)</label>
-                    <select id="sec-sell-select" class="stx-select">
-                        ${sellableTickets.map((t) => `
-                            <option value="${t.id}" ${t.id === chosenSell.id ? "selected" : ""}>
-                                ${escapeHtml(t.nama_konser)} (ID Tiket: #${String(t.id).padStart(3, "0")})
-                            </option>
-                        `).join("")}
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label class="form-label">Harga Jual Resale (ETH)</label>
-                    <input type="number" id="sec-sell-price" class="stx-input" min="0.001" step="0.01" value="${defaultResalePrice.toFixed(2)}" />
-                    <div class="form-hint">*Maksimal batas harga: ${chosenSell.batas_resale.toFixed(2)} ETH</div>
-                </div>
-                <div style="text-align:right;">
-                    <button type="button" id="btn-sec-list" class="btn-primary">Daftarkan Tiket</button>
-                </div>
-            `;
+        const withdrawSectionHtml = `
+            <hr class="divider" />
+            <div class="stx-card-title" style="margin-top:0.5rem;">SALDO PENJUALAN & ROYALTI (PULL-PAYMENT)</div>
+            ${hasPendingFunds
+                ? `<div class="alert-box alert-success" style="margin-bottom:0.75rem;">
+                        💰 Saldo siap tarik: <strong>${pendingEthFormatted} ETH</strong> (hasil penjualan tiket sekunder / royalti).
+                       </div>`
+                : `<p style="font-size:0.84rem; color:var(--color-ink-muted); line-height:1.5; margin-bottom:0.75rem;">
+                        Saldo tersedia untuk ditarik: <strong style="color:var(--color-ink); font-family:'JetBrains Mono',monospace;">0.0000 ETH</strong>. Dana hasil penjualan resale (90%) maupun royalti promotor (10%) otomatis terakumulasi di sini setelah tiket terjual.
+                       </p>`
+            }
+            <div style="display:flex; justify-content:flex-end;">
+                <button type="button" id="btn-sec-withdraw" class="btn-primary" ${!hasPendingFunds ? "disabled" : ""}>
+                    Tarik Dana (${pendingEthFormatted} ETH)
+                </button>
+            </div>
+        `;
 
-        bodyHtml = `
-            <div class="grid-2">
-                <div class="stx-card">
-                    <div class="stx-card-title">PENDAFTARAN PENJUAL SEKUNDER</div>
-                    <p style="font-size:0.84rem; color:#CBD5E1; line-height:1.5; margin-bottom:0.85rem;">
-                        Memverifikasi penonton menjadi penjual resmi terlebih dahulu agar pembeli biasa tidak langsung menjualnya secara bebas.
-                    </p>
-                    ${alreadyRegistered ? `
-                        <div class="alert-box alert-success">
-                            ✅ Wallet aktif <code>${shortAddr(state.activeWallet)}</code> sudah terdaftar sebagai penjual resmi.
+        const activeListingInfoHtml =
+            activeListedTickets.length > 0
+                ? `
+            <hr class="divider" />
+            <div class="stx-card-title" style="margin-top:0.5rem;">TIKET ANDA YANG SEDANG AKTIF DI PASAR SEKUNDER</div>
+            <div style="border-top:1px solid var(--color-rule);">
+                ${activeListedTickets
+                    .map(
+                        (t) => `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; padding:0.75rem 0; border-bottom:1px solid var(--color-rule);">
+                        <div style="min-width:0;">
+                            <div style="font-size:0.92rem; color:var(--color-ink); font-weight:600; margin-bottom:0.35rem;">
+                                ID #${String(t.id).padStart(3, "0")} &mdash; ${escapeHtml(t.nama_konser)}
+                            </div>
+                            <span class="badge-amber">Terdaftar: ${t.harga_resale.toFixed(2)} ETH</span>
                         </div>
-                    ` : ""}
-                    <div style="text-align:right;">
-                        <button type="button" id="btn-sec-register" class="btn-primary" ${alreadyRegistered ? "disabled" : ""}>
-                            Daftar Menjadi Penjual
+                        <button type="button" class="btn-secondary btn-sec-cancel" data-cancel-id="${t.id}" style="flex-shrink:0;">
+                            Batalkan Listing
                         </button>
                     </div>
-                </div>
-
-                <div class="stx-card">
-                    <div class="stx-card-title">DAFTARKAN TIKET RESALE / JUAL KEMBALI</div>
-                    ${sellFormHtml}
-                </div>
+                    `
+                    )
+                    .join("")}
             </div>
+            `
+                : "";
+
+        mainContentHtml = `
+        <div class="grid-2">
+            <div class="stx-card">
+                <div class="stx-card-title">PENDAFTARAN PENJUAL SEKUNDER</div>
+                <p style="font-size:0.86rem; color:var(--color-ink-muted); line-height:1.55; margin-bottom:0.85rem;">Memverifikasi penonton menjadi penjual resmi terlebih dahulu agar pembeli biasa tidak langsung menjualnya secara bebas.</p>
+                ${alreadyRegistered
+                ? `<div class="alert-box alert-success">✅ Wallet aktif <code>${shortAddr(
+                    state.activeWallet
+                )}</code> sudah terdaftar sebagai penjual resmi.</div>`
+                : ""
+            }
+                <div style="display:flex; justify-content:flex-end;">
+                    <button type="button" id="btn-sec-register" class="btn-primary" ${alreadyRegistered ? "disabled" : ""}>
+                        Daftar Menjadi Penjual
+                    </button>
+                </div>
+                ${withdrawSectionHtml}
+            </div>
+
+            <div class="stx-card">
+                <div class="stx-card-title">DAFTARKAN TIKET RESALE / JUAL KEMBALI</div>
+                ${sellableTickets.length === 0
+                ? `<div class="alert-box alert-info">Wallet aktif belum memiliki tiket berstatus ISSUED/RESOLD yang siap di-listing.</div>`
+                : `
+                    <div class="form-group">
+                        <label class="form-label" for="sec-sell-ticket-select">Pilih Tiket yang Akan Dijual (Milik Wallet Anda)</label>
+                        <select id="sec-sell-ticket-select" class="stx-select">${sellOptionsHtml}</select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="sec-sell-price">Harga Jual Resale (ETH)</label>
+                        <input type="number" id="sec-sell-price" class="stx-input" min="${initialSellTicket.harga_utama}" max="${initialSellTicket.batas_resale}" value="${defaultPrice.toFixed(
+                    2
+                )}" step="0.01" />
+                        <div id="sec-sell-alert" class="hidden" style="margin-top:0.5rem;"></div>
+                        <div id="sec-max-hint" class="form-hint" style="margin-top:4px;"></div>
+                    </div>
+                    <div style="display:flex; justify-content:flex-end;">
+                        <button type="button" id="btn-sec-list" class="btn-primary">Daftarkan Tiket</button>
+                    </div>
+                `
+            }
+                ${activeListingInfoHtml}
+            </div>
+        </div>
         `;
     } else {
         const resaleListings = state.allTickets.filter((t) => t.is_for_sale && t.status !== 3);
-        if (resaleListings.length > 0 && !resaleListings.some((t) => t.id === state.secBuySelectedId)) {
-            state.secBuySelectedId = resaleListings[0].id;
-        }
-        const chosenResale = resaleListings.find((t) => t.id === state.secBuySelectedId);
 
-        bodyHtml = `
+        if (resaleListings.length === 0) {
+            mainContentHtml = `
             <div class="stx-card">
                 <div class="stx-card-title">PEMBELIAN TIKET SEKUNDER</div>
-                ${resaleListings.length === 0
-                ? `<div class="alert-box alert-info">Saat ini belum ada tiket yang ditawarkan di pasar sekunder.</div>`
-                : `
-                        <div class="form-group">
-                            <label class="form-label">Pilih Tiket yang Tersedia di Pasar Sekunder (Resale)</label>
-                            <select id="sec-buy-select" class="stx-select">
-                                ${resaleListings.map((t) => `
-                                    <option value="${t.id}" ${t.id === chosenResale.id ? "selected" : ""}>
-                                        ID #${String(t.id).padStart(3, "0")}: ${escapeHtml(t.nama_konser)} (${t.harga_resale.toFixed(2)} ETH) - Penjual: ${shortAddr(t.current_owner)}
-                                    </option>
-                                `).join("")}
-                            </select>
-                        </div>
-                        <hr class="divider" />
-                        <div class="checkout-row">
-                            <div>
-                                <div style="font-size:0.9rem; color:#CBD5E1;">Estimasi Harga (ETH)</div>
-                                <div style="font-size:0.75rem; color:#94A3B8; margin-top:2px;">*Sudah termasuk royalti 10% untuk promotor</div>
-                            </div>
-                            <div style="font-size:1.15rem; font-weight:800; color:#F8FAFC;">${chosenResale.harga_resale.toFixed(2)} ETH</div>
-                            <button type="button" id="btn-sec-buy" class="btn-primary">🛍️ Beli Tiket Sekunder</button>
-                        </div>
-                    `
-            }
+                <div class="alert-box alert-info">Saat ini belum ada tiket yang ditawarkan di pasar sekunder.</div>
             </div>
-        `;
+            `;
+        } else {
+            const resaleOptionsHtml = resaleListings
+                .map(
+                    (t, idx) =>
+                        `<option value="${idx}">ID #${String(t.id).padStart(3, "0")}: ${escapeHtml(
+                            t.nama_konser
+                        )} (${t.harga_resale.toFixed(2)} ETH) - Penjual: ${shortAddr(t.current_owner)}</option>`
+                )
+                .join("");
+
+            const firstItem = resaleListings[0];
+            const isSelfOwned = firstItem.current_owner === state.activeWallet;
+
+            mainContentHtml = `
+            <div class="stx-card">
+                <div class="stx-card-title">PEMBELIAN TIKET SEKUNDER</div>
+                <div class="form-group">
+                    <label class="form-label" for="sec-buy-ticket-select">Pilih Tiket yang Tersedia di Pasar Sekunder (Resale)</label>
+                    <select id="sec-buy-ticket-select" class="stx-select">${resaleOptionsHtml}</select>
+                </div>
+                <div id="sec-buy-self-alert" class="${isSelfOwned ? "alert-box alert-warning" : "hidden"}">
+                    ⚠️ Tiket ini milik wallet Anda sendiri. Gunakan akun pembeli lain di Sidebar untuk membelinya, atau batalkan listing pada tab Penjualan.
+                </div>
+                <hr class="divider" />
+                <div class="checkout-row">
+                    <div>
+                        <div style="font-size:0.9rem; color:#CBD5E1;">Estimasi Harga (ETH)</div>
+                        <div style="font-size:0.75rem; color:#94A3B8; margin-top:2px;">*Sudah termasuk royalti 10% untuk promotor</div>
+                    </div>
+                    <div id="sec-buy-price-display" style="font-size:1.15rem; font-weight:800; color:#F8FAFC;">${firstItem.harga_resale.toFixed(
+                2
+            )} ETH</div>
+                    <button type="button" id="btn-sec-buy" class="btn-primary" ${isSelfOwned ? "disabled" : ""}>🛍️ Beli Tiket Sekunder</button>
+                </div>
+            </div>
+            `;
+        }
     }
 
     container.innerHTML = `
-        <div class="page-title">Tiket Sekunder</div>
-        <div class="page-subtitle">Penerbitan kembali, pendaftaran, dan transaksi pasar sekunder melalui Smart Contract</div>
+    <div class="page-title">Tiket Sekunder</div>
+    <div class="page-subtitle">Penerbitan kembali, pendaftaran, dan transaksi pasar sekunder melalui Smart Contract</div>
 
-        <div class="mode-switch-row">
-            <button type="button" id="sw-sec-jual" class="${isJual ? "btn-tab-selected" : "btn-secondary"}">📤 PENJUALAN TIKET SEKUNDER</button>
-            <button type="button" id="sw-sec-beli" class="${!isJual ? "btn-tab-selected" : "btn-secondary"}">📥 PEMBELIAN TIKET SEKUNDER</button>
-        </div>
+    <div class="mode-switch-row">
+        <button type="button" id="sw-sec-jual" class="${isJual ? "btn-primary" : "btn-secondary"}">📤 PENJUALAN TIKET SEKUNDER</button>
+        <button type="button" id="sw-sec-beli" class="${!isJual ? "btn-primary" : "btn-secondary"}">📥 PEMBELIAN TIKET SEKUNDER</button>
+    </div>
 
-        ${bodyHtml}
+    ${mainContentHtml}
 
-        <div class="stx-banner">
-            <div class="stx-banner-title">ℹ️ KETENTUAN PASAR SEKUNDER</div>
-            <p class="stx-banner-text">
-                Sistem blockchain secara otomatis membatasi harga resale agar tidak melebihi batas yang ditentukan promotor
-                dan memotong royalti 10% untuk promotor pada setiap transaksi di pasar sekunder. Transaksi bersifat instan
-                dan langsung mentransfer kepemilikan tiket secara on-chain.
-            </p>
-        </div>
+    <div class="stx-banner">
+        <div class="stx-banner-title">ℹ️ KETENTUAN PASAR SEKUNDER</div>
+        <p class="stx-banner-text">
+            Sistem blockchain secara otomatis membatasi harga resale agar tidak melebihi batas yang ditentukan promotor
+            dan memotong royalti 10% untuk promotor pada setiap transaksi di pasar sekunder. Transaksi bersifat instan
+            dan langsung mentransfer kepemilikan tiket secara on-chain.
+        </p>
+    </div>
     `;
 
-    document.getElementById("sw-sec-jual").addEventListener("click", () => {
+    document.getElementById("sw-sec-jual")?.addEventListener("click", () => {
         state.sekunderMode = "jual";
         renderSekunderTiket(container);
     });
-    document.getElementById("sw-sec-beli").addEventListener("click", () => {
+
+    document.getElementById("sw-sec-beli")?.addEventListener("click", () => {
         state.sekunderMode = "beli";
         renderSekunderTiket(container);
     });
 
-    if (isJual) {
-        const regBtn = document.getElementById("btn-sec-register");
-        if (regBtn && !regBtn.disabled) {
-            regBtn.addEventListener("click", async () => {
-                regBtn.disabled = true;
-                try {
-                    const txh = await executeContractTx("daftarSebagaiPenjual");
-                    showToast(`✅ Wallet resmi terdaftar sebagai penjual! Tx: <code>${txh.slice(0, 16)}...</code>`, "success");
-                    await refreshAllData();
-                } catch (err) {
-                    showToast(`Gagal Daftar Penjual: ${formatContractError(err)}`, "error");
-                    regBtn.disabled = false;
+    // Handler Pendaftaran Penjual
+    document.getElementById("btn-sec-register")?.addEventListener("click", async () => {
+        const btn = document.getElementById("btn-sec-register");
+        btn.disabled = true;
+        btn.textContent = "Mendaftarkan...";
+        try {
+            const txh = await executeContractTx("daftarSebagaiPenjual", []);
+            showToast(`✅ Wallet ${shortAddr(state.activeWallet)} resmi terdaftar sebagai penjual! Tx: ${txh.slice(0, 14)}...`, "success");
+            await refreshAllData();
+        } catch (err) {
+            showToast(`Gagal Daftar Penjual: ${formatContractError(err)}`, "error");
+            if (document.body.contains(btn)) {
+                btn.disabled = false;
+                btn.textContent = "Daftar Menjadi Penjual";
+            }
+        }
+    });
+
+    // Handler Pull-Payment Withdraw
+    document.getElementById("btn-sec-withdraw")?.addEventListener("click", async () => {
+        const btn = document.getElementById("btn-sec-withdraw");
+        if (!btn || btn.disabled) return;
+        btn.disabled = true;
+        btn.textContent = "Menarik Dana...";
+        try {
+            const txh = await executeContractTx("tarikDana", []);
+            showToast(`✅ Penarikan dana ${pendingEthFormatted} ETH berhasil masuk ke wallet! Tx: ${txh.slice(0, 14)}...`, "success");
+            await refreshAllData();
+        } catch (err) {
+            showToast(`Gagal Tarik Dana: ${formatContractError(err)}`, "error");
+            if (document.body.contains(btn)) {
+                btn.disabled = false;
+                btn.textContent = `Tarik Dana (${pendingEthFormatted} ETH)`;
+            }
+        }
+    });
+
+    // Handler Pembatalan Listing Resale
+    container.querySelectorAll(".btn-sec-cancel").forEach((cancelBtn) => {
+        cancelBtn.addEventListener("click", async () => {
+            const tid = parseInt(cancelBtn.getAttribute("data-cancel-id"), 10);
+            if (!tid) return;
+            cancelBtn.disabled = true;
+            cancelBtn.textContent = "Membatalkan...";
+            try {
+                const txh = await executeContractTx("batalkanResale", [tid]);
+                showToast(`✅ Listing Tiket #${String(tid).padStart(3, "0")} berhasil dibatalkan! Tx: ${txh.slice(0, 14)}...`, "success");
+                await refreshAllData();
+            } catch (err) {
+                showToast(`Gagal Batalkan Listing: ${formatContractError(err)}`, "error");
+                if (document.body.contains(cancelBtn)) {
+                    cancelBtn.disabled = false;
+                    cancelBtn.textContent = "Batalkan Listing";
                 }
-            });
-        }
+            }
+        });
+    });
 
-        const sellSel = document.getElementById("sec-sell-select");
-        if (sellSel) {
-            sellSel.addEventListener("change", (e) => {
-                state.secSellSelectedId = Number(e.target.value);
-                renderSekunderTiket(container);
-            });
-        }
-
+    // Handlers untuk Jual Mode (Validasi Harga & Submit)
+    const sellSelect = document.getElementById("sec-sell-ticket-select");
+    if (sellSelect) {
+        const sellableTickets = state.allTickets.filter(
+            (t) => t.current_owner === state.activeWallet && (t.status === 1 || t.status === 2) && !t.is_for_sale
+        );
+        const priceInput = document.getElementById("sec-sell-price");
+        const sellAlert = document.getElementById("sec-sell-alert");
+        const maxHint = document.getElementById("sec-max-hint");
         const listBtn = document.getElementById("btn-sec-list");
-        if (listBtn) {
-            listBtn.addEventListener("click", async () => {
-                const tid = Number(document.getElementById("sec-sell-select").value);
-                const priceEth = Number(document.getElementById("sec-sell-price").value);
-                const tk = state.allTickets.find((t) => t.id === tid);
 
-                if (tk && priceEth > tk.batas_resale) {
-                    return showToast(`Harga resale (${priceEth.toFixed(2)} ETH) melebihi batas maksimal (${tk.batas_resale.toFixed(2)} ETH).`, "error");
-                }
+        const validateSellForm = () => {
+            const idx = parseInt(sellSelect.value, 10);
+            const tk = sellableTickets[idx];
+            if (!tk || !priceInput || !listBtn) return null;
+
+            const rawStr = priceInput.value.trim();
+            const numVal = Number(rawStr);
+
+            if (!rawStr || !Number.isFinite(numVal) || numVal <= 0) {
+                sellAlert.className = "alert-box alert-danger";
+                sellAlert.textContent = "Masukkan nominal harga jual resale yang valid (> 0 ETH).";
+                maxHint.textContent = "";
                 listBtn.disabled = true;
-                try {
-                    const txh = await executeContractTx("daftarkanResale", [tid, ethers.parseEther(String(priceEth))]);
-                    showToast(`✅ Tiket #${String(tid).padStart(3, "0")} berhasil di-listing! Tx: <code>${txh.slice(0, 16)}...</code>`, "success");
-                    await refreshAllData();
-                } catch (err) {
-                    showToast(`Gagal Listing Resale: ${formatContractError(err)}`, "error");
+                return null;
+            }
+
+            let priceWei;
+            try {
+                priceWei = ethers.parseEther(rawStr);
+            } catch (_) {
+                sellAlert.className = "alert-box alert-danger";
+                sellAlert.textContent = "Format desimal ETH tidak valid (maksimal 18 desimal).";
+                maxHint.textContent = "";
+                listBtn.disabled = true;
+                return null;
+            }
+
+            if (priceWei < tk.harga_utama_wei) {
+                sellAlert.className = "alert-box alert-danger";
+                sellAlert.textContent = `Harga resale tidak boleh kurang dari harga utama (${tk.harga_utama.toFixed(2)} ETH).`;
+                maxHint.textContent = "";
+                listBtn.disabled = true;
+                return null;
+            }
+
+            if (priceWei > tk.batas_resale_wei) {
+                sellAlert.className = "alert-box alert-danger";
+                sellAlert.textContent = `Harga resale (${numVal.toFixed(2)} ETH) melebihi batas maksimal promotor (${tk.batas_resale.toFixed(2)} ETH).`;
+                maxHint.textContent = "";
+                listBtn.disabled = true;
+                return null;
+            }
+
+            sellAlert.className = "hidden";
+            sellAlert.textContent = "";
+            const royaltiWei = (priceWei * 10n) / 100n;
+            const penjualWei = priceWei - royaltiWei;
+            maxHint.textContent = `*Rentang sah: ${tk.harga_utama.toFixed(2)} – ${tk.batas_resale.toFixed(
+                2
+            )} ETH • Anda menerima 90% (${Number(ethers.formatEther(penjualWei)).toFixed(4)} ETH), royalti promotor 10% (${Number(
+                ethers.formatEther(royaltiWei)
+            ).toFixed(4)} ETH)`;
+            listBtn.disabled = false;
+            return { tk, priceWei };
+        };
+
+        sellSelect.addEventListener("change", () => {
+            const idx = parseInt(sellSelect.value, 10);
+            const tk = sellableTickets[idx];
+            if (tk) {
+                const defP = Math.min(
+                    tk.batas_resale,
+                    Math.max(tk.harga_utama, Number((tk.harga_utama * 1.1).toFixed(3)))
+                );
+                priceInput.min = String(tk.harga_utama);
+                priceInput.max = String(tk.batas_resale);
+                priceInput.value = defP.toFixed(2);
+                validateSellForm();
+            }
+        });
+
+        priceInput?.addEventListener("input", validateSellForm);
+        validateSellForm();
+
+        listBtn?.addEventListener("click", async () => {
+            const valid = validateSellForm();
+            if (!valid) return;
+
+            listBtn.disabled = true;
+            listBtn.textContent = "Mendaftarkan...";
+
+            try {
+                const txh = await executeContractTx("daftarkanResale", [valid.tk.id, valid.priceWei]);
+                showToast(`✅ Tiket #${String(valid.tk.id).padStart(3, "0")} berhasil di-listing! Tx: ${txh.slice(0, 14)}...`, "success");
+                await refreshAllData();
+            } catch (err) {
+                showToast(`Gagal Listing Resale: ${formatContractError(err)}`, "error");
+                if (document.body.contains(listBtn)) {
                     listBtn.disabled = false;
+                    listBtn.textContent = "Daftarkan Tiket";
                 }
-            });
-        }
-    } else {
-        const buySel = document.getElementById("sec-buy-select");
-        if (buySel) {
-            buySel.addEventListener("change", (e) => {
-                state.secBuySelectedId = Number(e.target.value);
-                renderSekunderTiket(container);
-            });
-        }
+            }
+        });
+    }
 
-        const buySecBtn = document.getElementById("btn-sec-buy");
-        if (buySecBtn) {
-            buySecBtn.addEventListener("click", async () => {
-                const tid = Number(document.getElementById("sec-buy-select").value);
-                const tk = state.allTickets.find((t) => t.id === tid);
-                if (!tk) return;
+    // Handlers untuk Beli Mode
+    const buySelect = document.getElementById("sec-buy-ticket-select");
+    if (buySelect) {
+        const resaleListings = state.allTickets.filter((t) => t.is_for_sale && t.status !== 3);
+        const selfAlert = document.getElementById("sec-buy-self-alert");
+        const buyBtn = document.getElementById("btn-sec-buy");
 
-                buySecBtn.disabled = true;
-                try {
-                    const txh = await executeContractTx("beliResale", [tid], tk.harga_resale_wei);
-                    showToast(`🎉 Pembelian tiket sekunder #${String(tid).padStart(3, "0")} berhasil! Tx: <code>${txh.slice(0, 16)}...</code>`, "success");
-                    await refreshAllData();
-                } catch (err) {
-                    showToast(`Gagal Beli Tiket Sekunder: ${formatContractError(err)}`, "error");
-                    buySecBtn.disabled = false;
+        buySelect.addEventListener("change", () => {
+            const idx = parseInt(buySelect.value, 10);
+            const tk = resaleListings[idx];
+            if (tk) {
+                document.getElementById("sec-buy-price-display").textContent = `${tk.harga_resale.toFixed(2)} ETH`;
+                const selfOwned = tk.current_owner === state.activeWallet;
+                if (selfAlert) {
+                    selfAlert.className = selfOwned ? "alert-box alert-warning" : "hidden";
                 }
-            });
-        }
+                if (buyBtn) buyBtn.disabled = selfOwned;
+            }
+        });
+
+        buyBtn?.addEventListener("click", async () => {
+            const idx = parseInt(buySelect.value, 10);
+            const tk = resaleListings[idx];
+            if (!tk || tk.current_owner === state.activeWallet) return;
+
+            buyBtn.disabled = true;
+            buyBtn.textContent = "Memproses Pembelian...";
+
+            try {
+                const txh = await executeContractTx("beliResale", [tk.id], tk.harga_resale_wei);
+                showToast(`🎉 Pembelian tiket sekunder #${String(tk.id).padStart(3, "0")} berhasil! Tx: ${txh.slice(0, 14)}...`, "success");
+                await refreshAllData();
+            } catch (err) {
+                showToast(`Gagal Beli Tiket Sekunder: ${formatContractError(err)}`, "error");
+                if (document.body.contains(buyBtn)) {
+                    buyBtn.disabled = false;
+                    buyBtn.textContent = "🛍️ Beli Tiket Sekunder";
+                }
+            }
+        });
     }
 }
 
@@ -1637,10 +2046,14 @@ function renderVerification(container) {
         if (matched) {
             let bannerStatus = "";
             if (matched.status === 1 || matched.status === 2) {
+                const resaleNote = matched.is_for_sale
+                    ? `<div style="font-size:0.78rem; color:#FBBF24; margin-top:4px;">Catatan: Listing resale aktif tiket ini akan otomatis dibatalkan saat Check-In.</div>`
+                    : "";
                 bannerStatus = `
                     <div class="alert-box alert-success">
                         <strong>✅ TIKET SAH & SIAP CHECK-IN</strong><br/>
                         Status: <strong>${STATUS_DESC[matched.status]}</strong>
+                        ${resaleNote}
                     </div>
                 `;
             } else if (matched.status === 3) {
@@ -1699,10 +2112,14 @@ function renderVerification(container) {
             </div>
         `;
     } else {
-        const maxTid = Math.max(state.allTickets.length, 1);
+        const totalTickets = state.allTickets.length;
+        const maxTid = Math.max(totalTickets, 1);
         const targetT = state.allTickets.find((t) => t.id === Number(state.auditTicketId));
 
-        let auditResultHtml = `<div class="alert-box alert-warning">Tiket #${String(state.auditTicketId).padStart(3, "0")} belum tersedia di blockchain.</div>`;
+        let auditResultHtml = totalTickets === 0
+            ? `<div class="alert-box alert-info">Belum ada tiket yang diterbitkan di blockchain untuk diaudit.</div>`
+            : `<div class="alert-box alert-warning">Tiket #${String(state.auditTicketId).padStart(3, "0")} tidak ditemukan (ID tersedia: #001 s.d. #${String(totalTickets).padStart(3, "0")}).</div>`;
+
         if (targetT) {
             const stubHtml = buildTicketStubHTML({
                 serialText: `ID #${String(targetT.id).padStart(3, "0")}`,
@@ -1751,8 +2168,8 @@ function renderVerification(container) {
             <div class="stx-card">
                 <div class="stx-card-title">PEMERIKSAAN KEASLIAN & JEJAK PROVENANCE TIKET</div>
                 <div class="form-group">
-                    <label class="form-label">Masukkan ID Tiket untuk Diaudit</label>
-                    <input type="number" id="audit-id-input" class="stx-input" min="1" max="${maxTid}" value="${state.auditTicketId}" />
+                    <label class="form-label">Masukkan ID Tiket untuk Diaudit (1 – ${maxTid})</label>
+                    <input type="number" id="audit-id-input" class="stx-input" min="1" max="${maxTid}" step="1" value="${state.auditTicketId}" />
                 </div>
                 ${auditResultHtml}
             </div>
@@ -1791,24 +2208,46 @@ function renderVerification(container) {
         const ciBtn = document.getElementById("btn-ci-exec");
         if (ciBtn && !ciBtn.disabled) {
             ciBtn.addEventListener("click", async () => {
+                const isAuthGate = state.activeWallet === state.contractOwner || state.activeWallet === state.vendorResmi;
+                if (!isAuthGate) {
+                    return showToast("Akses ditolak: Hanya Promotor atau Vendor Gate resmi yang berwenang melakukan Check-In.", "error");
+                }
+
                 const tid = Number(document.getElementById("ci-ticket-select").value);
+                const targetTicket = state.allTickets.find((t) => t.id === tid);
+                if (!targetTicket || (targetTicket.status !== 1 && targetTicket.status !== 2)) {
+                    return showToast("Tiket tidak berada dalam status sah (ISSUED/RESOLD) untuk Check-In.", "error");
+                }
+
                 ciBtn.disabled = true;
+                ciBtn.textContent = "Memproses Check-In...";
                 try {
                     const txh = await executeContractTx("checkInTiket", [tid]);
                     showToast(`✅ Tiket #${String(tid).padStart(3, "0")} berhasil di-Check-In! Status menjadi USED. Tx: <code>${txh.slice(0, 16)}...</code>`, "success");
                     await refreshAllData();
                 } catch (err) {
                     showToast(`Gagal Check-In: ${formatContractError(err)}`, "error");
-                    ciBtn.disabled = false;
+                    if (document.body.contains(ciBtn)) {
+                        ciBtn.disabled = false;
+                        ciBtn.textContent = "🎟️ Proses Check-In Gate";
+                    }
                 }
             });
         }
     } else {
         const auditInp = document.getElementById("audit-id-input");
         if (auditInp) {
-            auditInp.addEventListener("change", (e) => {
-                state.auditTicketId = Math.max(1, Number(e.target.value) || 1);
+            const applyAuditInput = () => {
+                const parsed = Math.floor(Number(auditInp.value));
+                state.auditTicketId = Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
                 renderVerification(container);
+            };
+            auditInp.addEventListener("change", applyAuditInput);
+            auditInp.addEventListener("keydown", (e) => {
+                if (e.key === "Enter") {
+                    e.preventDefault();
+                    applyAuditInput();
+                }
             });
         }
         const detailBtn = document.getElementById("btn-audit-detail");
@@ -1827,4 +2266,29 @@ function renderVerification(container) {
 document.addEventListener("DOMContentLoaded", async () => {
     setupNavbarAndSidebarEvents();
     await initBlockchain();
+
+    if (window.ethereum && typeof window.ethereum.on === "function") {
+        window.ethereum.on("accountsChanged", async (accounts) => {
+            if (Array.isArray(accounts) && accounts.length > 0) {
+                const updatedProvider = new ethers.BrowserProvider(window.ethereum);
+                state.readProvider = updatedProvider;
+                state.readContract = new ethers.Contract(state.contractAddress, CONTRACT_ABI, updatedProvider);
+                state.metaMaskSigner = await updatedProvider.getSigner();
+                state.activeWallet = ethers.getAddress(accounts[0]);
+                state.useMetaMask = true;
+                const statEl = document.getElementById("mm-status-text");
+                if (statEl) statEl.textContent = `✅ Terhubung: ${shortAddr(state.activeWallet)}`;
+            } else {
+                state.useMetaMask = false;
+                state.metaMaskSigner = null;
+                state.activeWallet = "";
+            }
+            await refreshAllData();
+        });
+
+        window.ethereum.on("chainChanged", () => {
+            window.location.reload();
+        });
+    }
 });
+

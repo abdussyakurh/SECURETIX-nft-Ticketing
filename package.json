@@ -15,5 +15,8 @@
     "@nomicfoundation/hardhat-toolbox": "^6.1.2",
     "ethers": "^6.17.0",
     "hardhat": "^2.29.1"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10"
   }
 }

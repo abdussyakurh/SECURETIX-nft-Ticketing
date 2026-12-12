@@ -1,7 +1,9 @@
 {
   "contractName": "SupplyChainTiket",
-  "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-  "vendorAddress": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
-  "network": "localhost",
-  "chainId": 31337
+  "address": "0xF035c88907f85b5deeE309Dbe164733Da542920a",
+  "owner": "0x460eD5343d91Ca68f695b203363b64cd75fbB6ce",
+  "vendorResmi": "0x749D7ef3616eb9eeD236A3A97615325750bcDf25",
+  "chainId": 11155111,
+  "network": "sepolia",
+  "deployedAt": "2026-12-12T11:30:12.883Z"
 }

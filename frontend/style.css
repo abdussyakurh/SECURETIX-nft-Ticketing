@@ -1950,6 +1950,53 @@ code,
 }
 
 /* ==========================================================================
+   SYNC CLASS DARI APP.JS (MODE SWITCHER, PROGRESS BAR, SIDEBAR & STATUS DOT)
+   ========================================================================== */
+.app-main.sidebar-closed {
+    margin-left: 0;
+}
+
+.status-dot.offline {
+    background: var(--color-err);
+}
+
+.mode-switch-row {
+    display: flex;
+    gap: var(--space-md);
+    margin-bottom: var(--space-xl);
+    flex-wrap: wrap;
+}
+
+.progress-row {
+    margin-bottom: var(--space-md);
+}
+
+.progress-row:last-child {
+    margin-bottom: 0;
+}
+
+.progress-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: var(--text-sm);
+    margin-bottom: var(--space-2xs);
+}
+
+.progress-track {
+    height: 4px;
+    background: var(--color-paper-3);
+    border: var(--rule-hair) solid var(--color-rule);
+    overflow: hidden;
+}
+
+@media (max-width: 768px) {
+    .mode-switch-row {
+        flex-direction: column;
+    }
+}
+
+/* ==========================================================================
    WARN F7 — shared container recipe note
    ========================================================================== */
 /* Hallmark · answered F7 · network pill, expander, ticket stub, stx-card, kpi-card, badge all share radius=0 and hairline border per Darkroom; role and fill differentiate them functionally */

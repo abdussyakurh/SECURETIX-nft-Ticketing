@@ -1,17 +1,18 @@
-node_modules
+node_modules/
 .env
 
-# Hardhat files
+# Hardhat & Build Artifacts
 /cache
 /artifacts
-
-# TypeChain files
 /typechain
 /typechain-types
-
-# solidity-coverage files
 /coverage
 /coverage.json
-
-# Hardhat Ignition default folder for deployments against a local node
 ignition/deployments/chain-31337
+
+# Python & OS Cache
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
